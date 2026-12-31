@@ -1,0 +1,124 @@
+name: Test
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+permissions: {}
+
+env:
+  UV_NO_SYNC: true
+  INLINE_SNAPSHOT_DEFAULT_FLAGS: review
+
+jobs:
+  changes:
+    runs-on: preloop-ubuntu-24.04-4vcpu-16gb
+    # Required permissions
+    permissions:
+      pull-requests: read
+    # Set job outputs to values from filter step
+    timeout-minutes: 5
+    outputs:
+      src: ${{ steps.filter.outputs.src }}
+    steps:
+    - uses: actions/checkout@v7.0.1
+      with:
+        persist-credentials: false
+    # For pull requests it's not necessary to checkout the code but for the main branch it is
+    - uses: dorny/paths-filter@v4.0.3
+      id: filter
+      with:
+        filters: |
+          src:
+            - .github/workflows/test.yml
+            - docs_src/**
+            - fastapi/**
+            - scripts/**
+            - tests/**
+            - .python-version
+            - pyproject.toml
+            - uv.lock
+
+  test:
+    needs:
+      - changes
+    if: needs.changes.outputs.src == 'true' || github.ref == 'refs/heads/master'
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: preloop-ubuntu-24.04-4vcpu-16gb
+            python-version: "3.13"
+            coverage: coverage
+            uv-resolution: highest
+            deprecated-tests: "no-deprecation"
+            starlette-src: starlette-pypi
+          - os: preloop-ubuntu-24.04-4vcpu-16gb
+            python-version: "3.14"
+            coverage: coverage
+            uv-resolution: highest
+            deprecated-tests: "no-deprecation"
+            starlette-src: starlette-pypi
+    runs-on: ${{ matrix.os }}
+    env:
+      UV_PYTHON: ${{ matrix.python-version }}
+      UV_RESOLUTION: ${{ matrix.uv-resolution }}
+      STARLETTE_SRC: ${{ matrix.starlette-src }}
+    steps:
+      - name: Dump GitHub context
+        env:
+          GITHUB_CONTEXT: ${{ toJson(github) }}
+        run: echo "$GITHUB_CONTEXT"
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Setup uv
+        uses: astral-sh/setup-uv@v10.4.0
+        with:
+          version: "latest-known"
+          enable-cache: true
+          cache-dependency-glob: |
+            pyproject.toml
+            uv.lock
+      - name: Install Dependencies
+        # MCP requires pywin32, which has no free-threaded Windows wheels.
+        run: >-
+          uv sync --no-dev --extra all
+          --group ${{ matrix.os == 'windows-latest' && matrix.python-version == '3.15t' && 'tests-no-mcp' || 'tests' }}
+      - name: Ensure that we have the lowest supported Pydantic version
+        if: matrix.uv-resolution == 'lowest-direct'
+        run: uv pip install "pydantic==2.9.0"
+      - name: Install Starlette from source
+        if: matrix.starlette-src == 'starlette-git'
+        run: uv pip install "git+https://github.com/Kludex/starlette@main"
+      - name: Install deprecated libraries just for testing
+        if: matrix.deprecated-tests == 'test-deprecation'
+        run: uv pip install orjson ujson
+      - name: Uninstall httpx2 to run tests with httpx
+        if: matrix.without-httpx2 == 'true'
+        run: uv pip uninstall httpx2
+      - name: Reinstall SQLAlchemy without Cython extensions
+        if: matrix.python-version == '3.14t' && matrix.os == 'preloop-ubuntu-24.04-4vcpu-16gb'
+        run: "DISABLE_SQLALCHEMY_CEXT=1 uv pip install --force-reinstall --no-binary :all: sqlalchemy"
+      - run: mkdir coverage
+      - name: Test
+        run: uv run --no-sync bash scripts/test-cov.sh $PYTEST_OPTIONS
+        env:
+          COVERAGE_FILE: coverage/.coverage.${{ runner.os }}-py${{ matrix.python-version }}-${{ matrix.deprecated-tests}}
+          CONTEXT: ${{ runner.os }}-py${{ matrix.python-version }}-${{ matrix.deprecated-tests}}
+          PYTEST_OPTIONS: ${{ (matrix.without-httpx2 == 'true') && '-W ignore::UserWarning' || '' }}
+      - name: Store coverage files
+        if: matrix.coverage == 'coverage'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: coverage-data-${{ runner.os }}-${{ matrix.python-version }}-${{ matrix.deprecated-tests }}
+          path: coverage
+          include-hidden-files: true
+          overwrite: true
+
