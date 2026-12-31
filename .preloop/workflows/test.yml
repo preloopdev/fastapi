@@ -55,12 +55,14 @@ jobs:
             uv-resolution: highest
             deprecated-tests: "no-deprecation"
             starlette-src: starlette-pypi
+            without-httpx2: "false"
           - os: preloop-ubuntu-24.04-4vcpu-16gb
             python-version: "3.14"
             coverage: coverage
             uv-resolution: highest
             deprecated-tests: "no-deprecation"
             starlette-src: starlette-pypi
+            without-httpx2: "false"
     runs-on: ${{ matrix.os }}
     env:
       UV_PYTHON: ${{ matrix.python-version }}
